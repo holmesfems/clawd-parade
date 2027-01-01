@@ -14,7 +14,7 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: npm install -g @anthropic-ai/claude-code
-      - run: claude plugin test . 2>&1 | tail -80
+      - run: claude plugin test . > out.txt 2>&1 || true; grep -n -A25 "probe_clear" out.txt; tail -4 out.txt
   print:
     if: false
     strategy:

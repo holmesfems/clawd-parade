@@ -10,11 +10,12 @@ test('probe: /clear のあとになでた ♡ は保存されない', async ($, 
   expect(await textOf(ui, /♡ 0 ·/)).toBeDefined()
   await petLeader(ui, clock, 12)
   // 手元では増えている：なでた回数も、もう取ったはずの実績も、1 から
-  expect(await textOf(ui, /なでなで 12 回目/)).toBeDefined()
-  expect(await textOf(ui, /♡ [1-9][\d,]* ·/)).toBeDefined()
-  expect(toasts.filter(t => t.includes('はじめてのなでなで'))).toHaveLength(1)
+  const seen = { hearts: await textOf(ui, /♡ [\d,]+/), toasts: toasts.slice(0, 4) }
   await clock.advance(60_000)
+  const later = { info: await textOf(ui, /なでなで|実績/), hearts: await textOf(ui, /♡ [\d,]+/) }
   await endSession($)
   expect((held.get('game') as { hearts: number }).hearts).toBe(5_000)
   expect(held.get('pets')).toBe(77)
+  // 値をログに出すため、わざと落とす
+  expect({ seen, later, store: [(held.get('game') as { hearts: number }).hearts, held.get('pets')] }).toEqual({} as never)
 })
