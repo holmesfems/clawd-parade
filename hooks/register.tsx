@@ -131,6 +131,9 @@ async function setMood($: EngineInterface, kind: MoodKind) {
 
 // ---- 保存 ----------------------------------------------------------------
 
+// セーブを $.state に読み込んであるか。/clear・/resume・/branch は $.state を全部初期値に戻すので、読み込み直すまで false になる（#78）
+const isLoaded = (g: Game, base: Synced) => g.passiveAt > 0 && base.game.passiveAt > 0
+
 let savedAt = 0
 let saving = Promise.resolve()
 
@@ -149,7 +152,8 @@ async function saveIfDue($: EngineInterface, now: number) {
 // ほかのセッションの保存に、このセッションで増えた（減った）ぶんだけを足し込んで書く
 async function saveNow($: EngineInterface, now: number) {
   const [g, p, base] = await Promise.all([read($, game), read($, pets), read($, synced)])
-  if (g.passiveAt === 0) return
+  // synced だけが初期値なのは、読んでいるあいだに /clear が来たとき。そのまま足すと ♡ がまるごと二重になる
+  if (!isLoaded(g, base)) return
   savedAt = now
   // まだ保存が無い・壊れている項目は、前回読んだ（書いた）ものとみなす
   // store には compare-and-set が無いので、書く直前に読み、書いたあとに読み直して確かめる
@@ -202,7 +206,10 @@ async function payIdleIncome($: EngineInterface, now: number) {
 // 条件を満たした実績を渡して、トーストで知らせる
 async function award($: EngineInterface, now: number, petsTotal: number, at: Situation) {
   const facts = (g: Game) => ({ game: g, pets: petsTotal, rate: perSecond(g, at) })
-  const fresh = unlocked(facts(await read($, game)))
+  const mine = await read($, game)
+  // 読み込む前は、もう取った実績が分からない
+  if (mine.passiveAt === 0) return
+  const fresh = unlocked(facts(mine))
   if (fresh.length === 0) return
   await update($, game, g => grant(g, unlocked(facts(g)), now))
   for (const a of fresh) $.ui.toast(`🏆 実績「${a.name}」ゲット！`)
@@ -460,9 +467,11 @@ async function step($: EngineInterface) {
       recovered = null
     }
 
+    // ふつうは classic.SessionStart がすぐ読み込み直す。組織の設定などでそのフックが動かないときも、1 秒以内にここで読む
+    if (beat % ACCRUE_EVERY === 0 && g.passiveAt === 0) await reloadSaved($)
     if (beat % ACCRUE_EVERY === 0 && g.passiveAt > 0) {
       const at = situationOf(w, list)
-      await update($, game, one => accrue(one, now, at))
+      await update($, game, one => (one.passiveAt === 0 ? one : accrue(one, now, at)))
       await payIdleIncome($, now)
       await award($, now, p.total, at)
       await saveIfDue($, now)
@@ -488,6 +497,57 @@ async function step($: EngineInterface) {
   }
 }
 
+// ---- 読み込み ------------------------------------------------------------
+
+// store のセーブ（キャラ・♡ となでた回数・天気の地域・背景のおへや）を $.state に読み込む
+async function loadSaved($: EngineInterface) {
+  const saved = CHARACTERS[String(await getSaved($, CHARACTER_KEY))]
+  if (saved) await update($, character, () => saved)
+  // 読み込み直し（ホットリロード）のときは、セッションに残っている新しいほうを使う
+  const now = await $.clock.now()
+  if (!isLoaded(...(await Promise.all([read($, game), read($, synced)])))) {
+    const total = Number(await getSaved($, PETS_KEY)) || 0
+    await update($, pets, p => ({ ...p, total }))
+    const loaded = restore(await getSaved($, GAME_KEY), newGame(total, now))
+    await update($, game, () => loaded)
+    await update($, synced, () => ({ game: loaded, pets: total }))
+  } else {
+    // 前の版のセッションの値に、この版で足した項目（v など）を埋める
+    const fill = (g: Game) => restore(g, newGame(g.hearts, g.passiveAt))
+    await update($, game, fill)
+    await update($, synced, s => ({ ...s, game: fill(s.game) }))
+  }
+  savedAt = now
+  // 天気の地域（と、いちばん新しく取れた天気）を読む。取りに行くのは、はじめのコマから
+  const region = regionOf(await getSaved($, REGION_KEY))
+  await update($, weatherRegion, () => region)
+  const shared = liveOf(await getSaved($, LIVE_KEY))
+  if (region !== null && shared !== null && isSamePlace(region, shared)) {
+    await update($, liveWeather, l => (l === null || l.at < shared.at ? shared : l))
+  }
+  liveTriedAt = 0
+  // テーマは --resume で戻らず、読み込み直しでも消えるので、入れていればセッションの始めに毎回描いてもらう
+  await update($, roomScene, () => null)
+  if ((await getSaved($, THEME_KEY)) === true) {
+    const side = await getSaved($, THEME_SIDE_KEY)
+    await update($, backdropSide, () => (side === 'left' ? 'left' : 'right'))
+    await update($, backdrop, () => true)
+    await refreshRoom($)
+  }
+}
+
+// /clear・/resume・/branch のあとに、セーブを読み込み直す。読み込んであれば何もしない。
+// 保存と同じ列に並べるので、途中だった保存が終わってから読む（同時に呼ばれても、読むのは 1 回だけ）
+function reloadSaved($: EngineInterface) {
+  const run = saving.then(async () => {
+    if (isLoaded(...(await Promise.all([read($, game), read($, synced)])))) return
+    recovered = (await recover($, true)) ?? recovered
+    await loadSaved($)
+  })
+  saving = run.catch(() => undefined)
+  return run
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -496,41 +556,16 @@ export const register: Register = on => {
     })
     // ほかの何かを読む前に、セーブが壊れたり消えたりしていないかを見て、そうならバックアップから戻す
     recovered = await recover($)
-    const saved = CHARACTERS[String(await getSaved($, CHARACTER_KEY))]
-    if (saved) await update($, character, () => saved)
-    // 読み込み直し（ホットリロード）のときは、セッションに残っている新しいほうを使う
-    const now = await $.clock.now()
-    if ((await read($, game)).passiveAt === 0) {
-      const total = Number(await getSaved($, PETS_KEY)) || 0
-      await update($, pets, p => ({ ...p, total }))
-      const loaded = restore(await getSaved($, GAME_KEY), newGame(total, now))
-      await update($, game, () => loaded)
-      await update($, synced, () => ({ game: loaded, pets: total }))
-    } else {
-      // 前の版のセッションの値に、この版で足した項目（v など）を埋める
-      const fill = (g: Game) => restore(g, newGame(g.hearts, g.passiveAt))
-      await update($, game, fill)
-      await update($, synced, s => ({ ...s, game: fill(s.game) }))
-    }
-    savedAt = now
-    // 天気の地域（と、いちばん新しく取れた天気）を読む。取りに行くのは、はじめのコマから
-    const region = regionOf(await getSaved($, REGION_KEY))
-    await update($, weatherRegion, () => region)
-    const shared = liveOf(await getSaved($, LIVE_KEY))
-    if (region !== null && shared !== null && isSamePlace(region, shared)) {
-      await update($, liveWeather, l => (l === null || l.at < shared.at ? shared : l))
-    }
-    liveTriedAt = 0
-    // テーマは --resume で戻らず、読み込み直しでも消えるので、入れていればセッションの始めに毎回描いてもらう
-    await update($, roomScene, () => null)
-    if ((await getSaved($, THEME_KEY)) === true) {
-      const side = await getSaved($, THEME_SIDE_KEY)
-      await update($, backdropSide, () => (side === 'left' ? 'left' : 'right'))
-      await update($, backdrop, () => true)
-      await refreshRoom($)
-    }
+    await loadSaved($)
     timer?.cancel()
     timer = $.clock.every(HOOK_FRAME_MS, () => void step($))
+
+    return next(e)
+  })
+
+  // /clear・/resume・/branch（fork）では session.start は来ないのに、$.state は初期値に戻っている（#78）
+  on('classic.SessionStart', { source: ['clear', 'resume', 'fork'] }, async ($, e, next) => {
+    await reloadSaved($)
 
     return next(e)
   })

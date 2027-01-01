@@ -155,8 +155,10 @@ async function putBack($: EngineInterface, keys: Keys) {
 }
 
 // セッションの始めに、ほかの何よりも先に呼ぶ。セーブが正常なら何もしない。壊れているか無ければ、いちばん新しい正常なバックアップから戻す。
-// 知らせることがあれば、その文を返す
-export async function recover($: EngineInterface): Promise<string | null> {
+// 知らせることがあれば、その文を返す。
+// isAgain は、セッションの途中（/clear など）で読み込み直すとき。このセッションだけの入れもので遊んでいたら、そのぶんを捨てずに続ける
+export async function recover($: EngineInterface, isAgain = false): Promise<string | null> {
+  if (isAgain && spare !== null) return null
   spare = null
   let broken: string | null = null
   let game: unknown

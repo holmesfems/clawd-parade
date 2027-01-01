@@ -109,9 +109,38 @@ export function boot(
   on('turn.complete', async (_$, e) => ({ text: e.answer }))
   on('agent.spawn', async () => ({ model: 'haiku', agentId: `agent-${++agents}` }))
   on('classic.PermissionRequest', async () => ({}))
+  on('classic.SessionStart', async () => ({}))
   // mod が帯を描かずに下へゆずったとき（隠している、画像の下書き）は、エンジンが空の箱を描く
   on('ui.render', async () => ({ type: 'Box' as const }))
   return { clock, held, toasts, afterSet, disk }
+}
+
+// $.state をテストが持つ。reset で全部初期値に戻る（/clear・/resume・/branch のときに Claude Code がするのと同じ）。
+// 持っているあいだは、値が変わっても mount した絵は描き直されないので、見るときに mount し直す
+export function ownState(on: On) {
+  const values = new Map<string, { value: unknown; version: number }>()
+  let count = 0
+  // 読む直前に呼ぶ。読んでいる途中で /clear が来たことにできる
+  const beforeGet: { run?: (key: string) => void } = {}
+  on('state.get', async (_$, e) => {
+    beforeGet.run?.(e.key)
+    return { value: values.get(e.key) ?? { value: undefined, version: 0 } } as never
+  })
+  on('state.set', async (_$, e) => {
+    const version = values.get(e.key)?.version ?? 0
+    const { ifVersion } = e as { ifVersion?: number }
+    if (ifVersion !== undefined && ifVersion !== version) return { value: { isSet: false, version } }
+    values.set(e.key, { value: JSON.parse(JSON.stringify(e.value)), version: ++count })
+    return { value: { isSet: true, version: count } }
+  })
+  return { reset: () => values.clear(), beforeGet }
+}
+
+// /clear・/resume・/branch：セッションが終わり、$.state が初期値に戻ってから、classic.SessionStart が来る
+export async function swapSession($: Engine, state: { reset: () => void }, source: 'clear' | 'resume' | 'fork' = 'clear') {
+  await $.session.end({ sessionId: 's1', reason: source === 'clear' ? 'clear' : 'resume', resume: { id: 's1' } })
+  state.reset()
+  await $.classic.SessionStart({ source })
 }
 
 export const startSession = ($: Engine, surface: Surface) => $.session.start({ cwd: 'C:/tmp', surface, isInteractive: true })
