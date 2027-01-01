@@ -84,6 +84,25 @@ export async function setSaved($: EngineInterface, key: string, value: unknown) 
   else await $.store.set(key, value)
 }
 
+// 読んだものから新しい値を作って書く。読んでから書くまでに別のセッションが書いていたら、読み直して作り直す（書けるまで、tries 回まで）。
+// 書けたら、書いたあとに store にある値を返す。make が undefined を返したとき（書かなくてよい）と、tries 回とも先を越されたときは null。
+// 版（isVersioned・ifVersion）は Claude Code 2.1.333 から。それより古い版は版を無視してそのまま書くので、書いたあとに読み直した値を返す
+// （すぐあとに別のセッションが書いていたら、その値になる。ちょうど重なった書き込みは、古い版では防げない）
+export async function changeSaved($: EngineInterface, key: string, make: (now: unknown) => unknown, tries = 1): Promise<{ value: unknown } | null> {
+  for (let i = 0; i < tries; i++) {
+    const held: unknown = spare ? spare.get(key) : await $.store.get(key, { isVersioned: true })
+    const version = spare === null && isRecord(held) && isFiniteNumber(held.version) ? held.version : null
+    const value = make(version === null ? held : (held as { value?: unknown }).value)
+    if (value === undefined) return null
+    if (version === null) {
+      await setSaved($, key, value)
+      return { value: await getSaved($, key) }
+    }
+    if ((await $.store.set(key, value, { ifVersion: version })).isSet) return { value }
+  }
+  return null
+}
+
 export async function deleteSaved($: EngineInterface, key: string) {
   if (spare) spare.delete(key)
   else await $.store.delete(key)

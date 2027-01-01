@@ -32,6 +32,8 @@ export type Booted = {
   toasts: string[]
   // mod が store に書いた直後に呼ぶ。別のセッションがすぐあとに書いたことにできる
   afterSet: { run?: (key: string, value: unknown) => void }
+  // mod が store に書く直前（読んだあと）に呼ぶ。別のセッションがそのすきまに書いたことにできる
+  beforeSet: { run?: (key: string) => void }
   disk: Disk
 }
 
@@ -44,13 +46,30 @@ const isJson = (text: string) => {
   }
 }
 
+// 書くたびに、そのキーの版が変わる store。別のセッションのつもりで held に直接書いても変わる
+class VersionedStore extends Map<string, unknown> {
+  #versions = new Map<string, number>()
+  #count = 0
+  constructor(store: Record<string, unknown>) {
+    super()
+    for (const [key, value] of Object.entries(store)) this.set(key, value)
+  }
+  override set(key: string, value: unknown) {
+    this.#versions.set(key, ++this.#count)
+    return super.set(key, value)
+  }
+  versionOf(key: string) {
+    return this.has(key) ? this.#versions.get(key)! : 0
+  }
+}
+
 // 時計と store を用意し、mod の下にいるエンジンの答えを登録する
 export function boot(
   on: On,
   { now = 1_000, store = {}, files = {} }: { now?: number; store?: Record<string, unknown>; files?: Record<string, string> } = {},
 ): Booted {
   const clock = mock.clock(on, { now })
-  const held = new Map(Object.entries(store))
+  const held = new VersionedStore(store)
   const disk: Disk = { files: new Map(Object.entries(files)), isReadOnly: false, hasNoRename: false }
   // Windows でテストを回しても同じ名前になるように
   const nameOf = (path: string) => path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
@@ -59,17 +78,25 @@ export function boot(
     isJson(disk.files.get(STORE_FILE) ?? '{}')
       ? null
       : { deny: `clawd-parade@clawd-parade: store file ${STORE_FILE} is malformed (JSON Parse error: Unrecognized token '\u0000')` }
-  on('store.get', async (_$, e) => refusal() ?? { value: held.get(e.key) })
+  on('store.get', async (_$, e) => {
+    const no = refusal()
+    if (no) return no
+    const value = held.get(e.key)
+    return e.isVersioned ? { value, version: held.versionOf(e.key) } : { value }
+  })
   on('store.keys', async () => refusal() ?? { value: [...held.keys()] })
   const afterSet: Booted['afterSet'] = {}
+  const beforeSet: Booted['beforeSet'] = {}
   on('store.set', async (_$, e) => {
     const no = refusal()
     if (no) return no
-    // ifVersion: 0 は、まだ無いときだけ書く
-    if (e.ifVersion === 0 && held.has(e.key)) return { value: { isSet: false, version: 1 } }
+    beforeSet.run?.(e.key)
+    // 読んだときの版（まだ無ければ 0）のままのときだけ書く
+    const isConditional = e.ifVersion !== undefined
+    if (isConditional && e.ifVersion !== held.versionOf(e.key)) return { value: { isSet: false, version: held.versionOf(e.key) } }
     held.set(e.key, JSON.parse(JSON.stringify(e.value)))
     afterSet.run?.(e.key, held.get(e.key))
-    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: 1 } }
+    return { value: isConditional ? { isSet: true, version: held.versionOf(e.key) } : undefined }
   })
   on('store.delete', async (_$, e) => {
     const no = refusal()
@@ -112,7 +139,7 @@ export function boot(
   on('classic.SessionStart', async () => ({}))
   // mod が帯を描かずに下へゆずったとき（隠している、画像の下書き）は、エンジンが空の箱を描く
   on('ui.render', async () => ({ type: 'Box' as const }))
-  return { clock, held, toasts, afterSet, disk }
+  return { clock, held, toasts, afterSet, beforeSet, disk }
 }
 
 // $.state をテストが持つ。reset で全部初期値に戻る（/clear・/resume・/branch のときに Claude Code がするのと同じ）。

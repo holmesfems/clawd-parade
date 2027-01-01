@@ -4,7 +4,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Character, DiaryKind, LiveWeather, PlaceId, Region, RegionSearch, RoomCrew, RoomForce, RoomHeld, Friend, Game, Holding, Mood, MoodKind, Perched, Pets, Synced, Tick, TouchKind, TreatId, Weather, Work } from '../types'
-import { backUp, deleteSaved, getSaved, recover, setSaved, tellRecovered } from './backup'
+import { backUp, changeSaved, deleteSaved, getSaved, recover, setSaved, tellRecovered } from './backup'
 import { PERCHED_STAY_MS, bandView } from './band'
 import { dayOf, record, tidyDiary } from './diary'
 import type { Deal, Situation } from './game'
@@ -114,6 +114,8 @@ const GAME_KEY = 'game'
 const IDLE_KEY = 'idlePaidAt'
 // 保存は 5 秒に 1 回まで
 const SAVE_EVERY_MS = 5000
+// ほかのセッションに先を越されて保存をやり直すのは、続けて 10 回まで（1 回ごとにどれか 1 つは書けるので、10 個同時でも足りる）
+const SAVE_TRIES = 10
 // /parade theme を入れているか（次のセッションでも背景に描く）と、おへやを置く側
 const THEME_KEY = 'theme'
 const THEME_SIDE_KEY = 'themeSide'
@@ -149,36 +151,36 @@ async function saveIfDue($: EngineInterface, now: number) {
   if (now - savedAt >= SAVE_EVERY_MS) await save($, now)
 }
 
-// ほかのセッションの保存に、このセッションで増えた（減った）ぶんだけを足し込んで書く
+// ほかのセッションの保存に、このセッションで増えた（減った）ぶんだけを足し込んで書く。
+// 読んでから書くまでに別のセッションが書いていたら、それを読み直して足し直す（#80）。
+// 書けなかったら synced を進めないので、そのぶんは次の保存でまた足し込む
 async function saveNow($: EngineInterface, now: number) {
   const [g, p, base] = await Promise.all([read($, game), read($, pets), read($, synced)])
   // synced だけが初期値なのは、読んでいるあいだに /clear が来たとき。そのまま足すと ♡ がまるごと二重になる
   if (!isLoaded(g, base)) return
   savedAt = now
-  // まだ保存が無い・壊れている項目は、前回読んだ（書いた）ものとみなす
-  // store には compare-and-set が無いので、書く直前に読み、書いたあとに読み直して確かめる
-  const theirs = restore(await getSaved($, GAME_KEY), base.game)
+  // まだ保存が無い・壊れている項目は、前回読んだ（書いた）ものとみなす。
   // 日記の古い日は、合わせたあとのものから消す（差分にしないので、ほかのセッションと同時に消しても負にならない）
-  const written = tidyDiary(mergeGame(theirs, base.game, g), dayOf(now))
-  const writtenPets = (Number(await getSaved($, PETS_KEY)) || 0) + p.total - base.pets
-  await setSaved($, GAME_KEY, written)
-  await setSaved($, PETS_KEY, writtenPets)
-  // 書いてから読み直すまでに別のセッションが書いていたら、そちらを今の保存とする。
-  // そのセッションはこちらの書いたものを読んでから足し込んだはずとみなし、こちらのぶんをもう一度は足さない。
-  // 二重に足して ♡ が増えることはないが、こちらが書く前に読まれていたら、こちらの差分は落ちる
-  // （compare-and-set が無いので、これは防げない。読み書きの間をせまくしているだけ）
-  const merged = restore(await getSaved($, GAME_KEY), written)
-  const storedPets = await getSaved($, PETS_KEY)
-  const total = typeof storedPets === 'number' && Number.isFinite(storedPets) ? storedPets : writtenPets
-  await update($, synced, () => ({ game: merged, pets: total }))
-  // 保存している間になでたぶんも落とさずに、ほかのセッションのぶんを取り込む
-  await update($, game, one => mergeGame(merged, g, one))
-  // 別のセッションで贈った贈り物が届いたら、こちらでも今からかかえてお礼を言う
-  if (merged.lastGift && !isSame(merged.lastGift, g.lastGift)) {
-    const { id } = merged.lastGift
-    await update($, holding, () => ({ id, from: now }))
+  const merge = (theirs: unknown) => tidyDiary(mergeGame(restore(theirs, base.game), base.game, g), dayOf(now))
+  const savedGame = await changeSaved($, GAME_KEY, merge, SAVE_TRIES)
+  if (savedGame) {
+    const merged = restore(savedGame.value, base.game)
+    // ゲームとなでた回数は別のキーで、片方だけ書けることがある。書けたほうの synced だけを、書けたらすぐ進める
+    await update($, synced, s => ({ ...s, game: merged }))
+    // 保存している間になでたぶんも落とさずに、ほかのセッションのぶんを取り込む
+    await update($, game, one => mergeGame(merged, g, one))
+    // 別のセッションで贈った贈り物が届いたら、こちらでも今からかかえてお礼を言う
+    if (merged.lastGift && !isSame(merged.lastGift, g.lastGift)) {
+      const { id } = merged.lastGift
+      await update($, holding, () => ({ id, from: now }))
+    }
   }
-  await update($, pets, one => ({ ...one, total: total + one.total - p.total }))
+  const savedPets = await changeSaved($, PETS_KEY, theirs => (Number(theirs) || 0) + p.total - base.pets, SAVE_TRIES)
+  if (savedPets) {
+    const total = Number(savedPets.value) || 0
+    await update($, synced, s => ({ ...s, pets: total }))
+    await update($, pets, one => ({ ...one, total: total + one.total - p.total }))
+  }
 }
 
 // きょうの日記（#43）に数を足す。日は時計の今の日付（PC のタイムゾーン）で、/parade debug 12/25 の日付は使わない。
@@ -188,15 +190,16 @@ async function jot($: EngineInterface, add: Partial<Record<DiaryKind, number>>) 
   await update($, game, g => (g.passiveAt === 0 ? g : record(g, day, add)))
 }
 
-// 放置収入は、開いているセッションのどれか 1 つが払う。最後に払った時刻を store で分け合う
+// 放置収入は、開いているセッションのどれか 1 つが払う。最後に払った時刻を store で分け合い、それを書けたセッションだけが払う（#80）。
+// 先を越されたら、そのセッションが払ったということなので、やり直さない
 async function payIdleIncome($: EngineInterface, now: number) {
   if (idlePerSecond(await read($, game), now) === 0) return
-  const paidAt = Number(await getSaved($, IDLE_KEY)) || 0
-  if (paidAt >= now) return
-  await setSaved($, IDLE_KEY, now)
-  // 同じ時刻を読んだ別のセッションが、あとから書いていたら、そちらが（こちらのぶんもまとめて）払う。
-  // 別のセッションの読み書きがこちらの読み直しより前に終わっていると気づけず、重なったぶんを二重に払うことがある
-  if (Number(await getSaved($, IDLE_KEY)) !== now) return
+  let paidAt = 0
+  const paid = await changeSaved($, IDLE_KEY, held => {
+    paidAt = Number(held) || 0
+    return paidAt >= now ? undefined : now
+  })
+  if (paid?.value !== now) return
   const ms = idleDue(paidAt, now)
   if (ms > 0) await update($, game, one => payIdle(one, ms, now))
 }

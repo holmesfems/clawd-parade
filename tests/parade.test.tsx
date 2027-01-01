@@ -854,7 +854,7 @@ test('複数のセッション：同時に買って ♡ が足りなくなった
   expect(toasts.at(-1)).toBe('♡ が 115 足りないよ')
 })
 
-test('複数のセッション：書いた直後に別のセッションが書いたら、そちらを取り込み、二重に足さない', async ($, on) => {
+test('複数のセッション：書いた直後に別のセッションが書いたら、次の保存で取り込み、二重に足さない', async ($, on) => {
   const { clock, held, afterSet } = boot(on, { store: veteran({ hearts: 1_000 }) })
   await startSession($, 'desktop')
   await clock.advance(400)
@@ -872,25 +872,12 @@ test('複数のセッション：書いた直後に別のセッションが書�
   expect(raced).toBe(true)
   const first = (held.get('game') as { hearts: number }).hearts
   expect(first).toBeGreaterThan(6_000)
-  // 次の保存を待たずに帯に映る
-  expect(await textOf(ui, /♡ 6,0\d\d /)).toBeDefined()
 
-  // 次の保存で、こちらのなでたぶんを二重に足したりしない
+  // 次の保存で帯にも映る。こちらのなでたぶんを二重に足したりしない
   await clock.advance(5_000)
+  expect(await textOf(ui, /♡ 6,0\d\d /)).toBeDefined()
   const second = (held.get('game') as { hearts: number }).hearts
   expect(second - first).toBeLessThan(1)
-})
-
-test('複数のセッション：放置収入を書いた直後に別のセッションが書いたら、こちらは払わない', async ($, on) => {
-  const { clock, held, afterSet } = boot(on, { store: veteran({ levels: { stardust: 1 } }, { idlePaidAt: 1_000 }) })
-  await startSession($, 'desktop')
-  // 同じ時刻を読んだ別のセッションが、すぐあとに書いて（こちらのぶんもまとめて）払う
-  afterSet.run = (key, value) => {
-    if (key === 'idlePaidAt') held.set('idlePaidAt', (value as number) + 1)
-  }
-  await clock.advance(3_000)
-  await endSession($)
-  expect((held.get('game') as { hearts: number }).hearts).toBe(0)
 })
 
 // ---- きょうの日記（#43） ----
