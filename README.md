@@ -76,6 +76,10 @@ Claude Code の入力欄の上で、Clawd が行進する mod です。Claude �
   - 働いた時間は、同時に働いていたセッションのぶんも足す
 - セッションをいくつ開いていても、♡・お買い物・実績は 1 つのセーブにまとまる。お仕事中のお給料は働いているセッションごとに、放置の ♡ はいくつ開いていても 1 つぶん入る
   - 別のセッションと同時に買って ♡ が足りなくなったら、♡ は負（借金）になる。同じものを両方で買ったら、1 つぶん返ってくる
+- セーブは自動でバックアップされる（設定はいらない）。停電などでセーブが壊れたり消えたりしても、次のセッションの始めに、いちばん新しい正常なバックアップから自動で戻り、いつの時点に戻したかをトーストで知らせる
+  - 30 分ごとに、設定フォルダ（ふつうは `~/.claude`）の `plugins/clawd-parade-backup/` へ、6 つのファイルに順番に上書きする。mod の外へは送らない。失うのは、長くても最後の 1 時間ぶんくらい
+  - 壊れたセーブを直すには Claude Code 2.1.333 以降がいる。それより古い版では、そのセッションだけバックアップのぶんで遊べる（保存はされない）
+  - はじめから遊びなおしたいときは、セーブ（`plugins/store/` の `clawd-parade_` で始まるファイル）といっしょに、このフォルダも消す
 - なでなでは mod の中だけで完結し、Claude への会話には何も送りません。作業中にいくらなでても邪魔になりません
 - きょうの日記が保存するのは数だけです（日付ごとの時間と回数）。プロンプトの文・ファイルの名前・ツールの名前や引数は保存せず、mod の外へも何も送りません
 
@@ -130,6 +134,7 @@ claude plugin enable clawd-parade@clawd-parade
 | `hooks/band.tsx` | 入力欄の上の帯の描画と、セリフ・♡ の行を作る `bandText` |
 | `hooks/shop.tsx` | なでなでショップの描画 |
 | `hooks/game.ts` | なでなでゲームのルール（♡、コンボ、お店、実績） |
+| `hooks/backup.ts` | セーブの自動バックアップと自動復元（`$.store` の読み書きもここを通す） |
 | `hooks/diary.ts` | きょうの日記のルール（日ごとの数え方、つづけた日数、30 日より前を消す、ショップに出す文と棒グラフ） |
 | `hooks/scene.ts` | 場面づくり（並び・当たり判定・なでる距離・`drawScene`） |
 | `hooks/palette.ts` | 色（Clawd・仲間・小物の色、時間帯ごとの空と地面、毛色）と、時間帯・季節・行事の決め方 |
@@ -165,7 +170,7 @@ claude plugin update clawd-parade@clawd-parade
 
 CI は、`hooks/`・`types/` を変えた PR で version が上がっているか、`CHANGELOG.md` のいちばん上の version が `plugin.json` と同じかも確かめます（`.github/scripts/check-version.mjs`。手元では `node .github/scripts/check-version.mjs origin/main`）。
 
-`$.store` の `game`・`pets` は遊んでいる人の実データです。保存形式を変えるときは、`hooks/game.ts` の `SAVE_VERSION` を上げ、`restore` で古い形を読めるようにしてから出します。
+`$.store` の `game`・`pets` は遊んでいる人の実データです（`hooks/backup.ts` のバックアップにも、同じ形で入っています）。保存形式を変えるときは、`hooks/game.ts` の `SAVE_VERSION` を上げ、`restore` で古い形を読めるようにしてから出します。
 
 ## English
 

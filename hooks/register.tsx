@@ -4,6 +4,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Character, DiaryKind, LiveWeather, PlaceId, Region, RegionSearch, RoomCrew, RoomForce, RoomHeld, Friend, Game, Holding, Mood, MoodKind, Perched, Pets, Synced, Tick, TouchKind, TreatId, Weather, Work } from '../types'
+import { backUp, deleteSaved, getSaved, recover, setSaved, tellRecovered } from './backup'
 import { PERCHED_STAY_MS, bandView } from './band'
 import { dayOf, record, tidyDiary } from './diary'
 import type { Deal, Situation } from './game'
@@ -152,18 +153,18 @@ async function saveNow($: EngineInterface, now: number) {
   savedAt = now
   // まだ保存が無い・壊れている項目は、前回読んだ（書いた）ものとみなす
   // store には compare-and-set が無いので、書く直前に読み、書いたあとに読み直して確かめる
-  const theirs = restore(await $.store.get(GAME_KEY), base.game)
+  const theirs = restore(await getSaved($, GAME_KEY), base.game)
   // 日記の古い日は、合わせたあとのものから消す（差分にしないので、ほかのセッションと同時に消しても負にならない）
   const written = tidyDiary(mergeGame(theirs, base.game, g), dayOf(now))
-  const writtenPets = (Number(await $.store.get(PETS_KEY)) || 0) + p.total - base.pets
-  await $.store.set(GAME_KEY, written)
-  await $.store.set(PETS_KEY, writtenPets)
+  const writtenPets = (Number(await getSaved($, PETS_KEY)) || 0) + p.total - base.pets
+  await setSaved($, GAME_KEY, written)
+  await setSaved($, PETS_KEY, writtenPets)
   // 書いてから読み直すまでに別のセッションが書いていたら、そちらを今の保存とする。
   // そのセッションはこちらの書いたものを読んでから足し込んだはずとみなし、こちらのぶんをもう一度は足さない。
   // 二重に足して ♡ が増えることはないが、こちらが書く前に読まれていたら、こちらの差分は落ちる
   // （compare-and-set が無いので、これは防げない。読み書きの間をせまくしているだけ）
-  const merged = restore(await $.store.get(GAME_KEY), written)
-  const storedPets = await $.store.get(PETS_KEY)
+  const merged = restore(await getSaved($, GAME_KEY), written)
+  const storedPets = await getSaved($, PETS_KEY)
   const total = typeof storedPets === 'number' && Number.isFinite(storedPets) ? storedPets : writtenPets
   await update($, synced, () => ({ game: merged, pets: total }))
   // 保存している間になでたぶんも落とさずに、ほかのセッションのぶんを取り込む
@@ -186,12 +187,12 @@ async function jot($: EngineInterface, add: Partial<Record<DiaryKind, number>>) 
 // 放置収入は、開いているセッションのどれか 1 つが払う。最後に払った時刻を store で分け合う
 async function payIdleIncome($: EngineInterface, now: number) {
   if (idlePerSecond(await read($, game), now) === 0) return
-  const paidAt = Number(await $.store.get(IDLE_KEY)) || 0
+  const paidAt = Number(await getSaved($, IDLE_KEY)) || 0
   if (paidAt >= now) return
-  await $.store.set(IDLE_KEY, now)
+  await setSaved($, IDLE_KEY, now)
   // 同じ時刻を読んだ別のセッションが、あとから書いていたら、そちらが（こちらのぶんもまとめて）払う。
   // 別のセッションの読み書きがこちらの読み直しより前に終わっていると気づけず、重なったぶんを二重に払うことがある
-  if (Number(await $.store.get(IDLE_KEY)) !== now) return
+  if (Number(await getSaved($, IDLE_KEY)) !== now) return
   const ms = idleDue(paidAt, now)
   if (ms > 0) await update($, game, one => payIdle(one, ms, now))
 }
@@ -296,12 +297,12 @@ async function refreshLive($: EngineInterface, now: number, force = false) {
   isFetchingLive = true
   liveTriedAt = now
   try {
-    const region = regionOf(await $.store.get(REGION_KEY))
+    const region = regionOf(await getSaved($, REGION_KEY))
     const mine = await read($, weatherRegion)
     const isSame = region === null ? mine === null : mine !== null && isSamePlace(mine, region) && mine.label === region.label
     if (!isSame) await update($, weatherRegion, () => region)
     if (region === null) return
-    const shared = liveOf(await $.store.get(LIVE_KEY))
+    const shared = liveOf(await getSaved($, LIVE_KEY))
     const isShared = shared !== null && isSamePlace(shared, region)
     if (isShared && !force && now - shared.at < LIVE_EVERY_MS) {
       await update($, liveWeather, () => shared)
@@ -321,7 +322,7 @@ async function refreshLive($: EngineInterface, now: number, force = false) {
     if (still === null || !isSamePlace(still, region)) return
     const live: LiveWeather = { lat: region.lat, lon: region.lon, weather, at: now }
     await update($, liveWeather, () => live)
-    await $.store.set(LIVE_KEY, live)
+    await setSaved($, LIVE_KEY, live)
   } finally {
     isFetchingLive = false
   }
@@ -347,7 +348,7 @@ async function searchRegion($: EngineInterface, text: string) {
 async function pickRegion($: EngineInterface, region: Region) {
   await update($, weatherRegion, () => region)
   await update($, regionSearch, () => searching('', 'idle'))
-  await $.store.set(REGION_KEY, region)
+  await setSaved($, REGION_KEY, region)
   await $.ui.toast(`天気を ${region.label} のほんとうの天気にしたよ！`)
   await refreshLive($, await $.clock.now(), true)
 }
@@ -356,7 +357,7 @@ async function pickRegion($: EngineInterface, region: Region) {
 async function clearRegion($: EngineInterface) {
   await update($, weatherRegion, () => null)
   await update($, liveWeather, () => null)
-  await $.store.delete(REGION_KEY)
+  await deleteSaved($, REGION_KEY)
   await $.ui.toast('天気の地域をクリアしたよ（日付から決まる天気にもどる）')
 }
 
@@ -430,6 +431,8 @@ async function refreshRoom($: EngineInterface) {
 }
 
 let timer: { cancel: () => void } | undefined
+// セーブを自動で戻したときの知らせ。画面が出てから見えるよう、はじめの見回りで出す
+let recovered: string | null = null
 let beat = 0
 let isStepping = false
 
@@ -452,6 +455,10 @@ async function step($: EngineInterface) {
     if (beat % ACCRUE_EVERY === 0) void refreshLive($, now).catch(() => undefined)
     // 背景のおへやは 1 秒ごとに見る（場面が変わったときだけ描き直してもらう）
     if (beat % ACCRUE_EVERY === 0) await refreshRoom($)
+    if (beat % ACCRUE_EVERY === 0 && recovered !== null) {
+      tellRecovered($, recovered)
+      recovered = null
+    }
 
     if (beat % ACCRUE_EVERY === 0 && g.passiveAt > 0) {
       const at = situationOf(w, list)
@@ -459,6 +466,8 @@ async function step($: EngineInterface) {
       await payIdleIncome($, now)
       await award($, now, p.total, at)
       await saveIfDue($, now)
+      // 30 分ごとのバックアップ（終わりは待たず、失敗しても遊びと保存はそのまま続ける）
+      void backUp($, now).catch(() => undefined)
     }
 
     // なでられている間とフィーバー中は、ハートが滑らかに動くよう毎コマ描く
@@ -485,14 +494,16 @@ export const register: Register = on => {
       name: 'parade',
       description: 'パレードを表示する／隠す（/parade shop でなでなでショップ、/parade clawd・/parade cat でキャラ切り替え）',
     })
-    const saved = CHARACTERS[String(await $.store.get(CHARACTER_KEY))]
+    // ほかの何かを読む前に、セーブが壊れたり消えたりしていないかを見て、そうならバックアップから戻す
+    recovered = await recover($)
+    const saved = CHARACTERS[String(await getSaved($, CHARACTER_KEY))]
     if (saved) await update($, character, () => saved)
     // 読み込み直し（ホットリロード）のときは、セッションに残っている新しいほうを使う
     const now = await $.clock.now()
     if ((await read($, game)).passiveAt === 0) {
-      const total = Number(await $.store.get(PETS_KEY)) || 0
+      const total = Number(await getSaved($, PETS_KEY)) || 0
       await update($, pets, p => ({ ...p, total }))
-      const loaded = restore(await $.store.get(GAME_KEY), newGame(total, now))
+      const loaded = restore(await getSaved($, GAME_KEY), newGame(total, now))
       await update($, game, () => loaded)
       await update($, synced, () => ({ game: loaded, pets: total }))
     } else {
@@ -503,17 +514,17 @@ export const register: Register = on => {
     }
     savedAt = now
     // 天気の地域（と、いちばん新しく取れた天気）を読む。取りに行くのは、はじめのコマから
-    const region = regionOf(await $.store.get(REGION_KEY))
+    const region = regionOf(await getSaved($, REGION_KEY))
     await update($, weatherRegion, () => region)
-    const shared = liveOf(await $.store.get(LIVE_KEY))
+    const shared = liveOf(await getSaved($, LIVE_KEY))
     if (region !== null && shared !== null && isSamePlace(region, shared)) {
       await update($, liveWeather, l => (l === null || l.at < shared.at ? shared : l))
     }
     liveTriedAt = 0
     // テーマは --resume で戻らず、読み込み直しでも消えるので、入れていればセッションの始めに毎回描いてもらう
     await update($, roomScene, () => null)
-    if ((await $.store.get(THEME_KEY)) === true) {
-      const side = await $.store.get(THEME_SIDE_KEY)
+    if ((await getSaved($, THEME_KEY)) === true) {
+      const side = await getSaved($, THEME_SIDE_KEY)
       await update($, backdropSide, () => (side === 'left' ? 'left' : 'right'))
       await update($, backdrop, () => true)
       await refreshRoom($)
@@ -553,10 +564,10 @@ export const register: Register = on => {
       const isOn = side !== null || (await read($, roomScene)) === RULER_SCENE || !(await read($, backdrop))
       if (side) {
         await update($, backdropSide, () => side)
-        await $.store.set(THEME_SIDE_KEY, side)
+        await setSaved($, THEME_SIDE_KEY, side)
       }
       await update($, backdrop, () => isOn)
-      await $.store.set(THEME_KEY, isOn)
+      await setSaved($, THEME_KEY, isOn)
       await update($, roomScene, () => null)
       if (!isOn) {
         // テーマは 1 つだけ。外すときは、ほかのプラグインのテーマも外れる（頼まれたときだけ外す）
@@ -643,7 +654,7 @@ export const register: Register = on => {
     if (picked) {
       await update($, character, () => picked)
       await update($, isHidden, () => false)
-      await $.store.set(CHARACTER_KEY, picked)
+      await setSaved($, CHARACTER_KEY, picked)
 
       return { text: picked === 'clawd' ? 'Clawd がやってきた！' : 'ねこたちがやってきた！' }
     }

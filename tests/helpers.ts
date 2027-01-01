@@ -11,6 +11,20 @@ export const ALL_ACHIEVEMENTS = ACHIEVEMENTS.map(a => a.id)
 
 type Surface = 'terminal' | 'desktop'
 
+// 遊んでいる人の設定フォルダと、その中の store のファイル・バックアップの置き場所（テストの中だけのにせもの）
+export const CONFIG_DIR = '/home/me/.claude'
+export const STORE_FILE = `${CONFIG_DIR}/plugins/store/clawd-parade_clawd-parade-0123456789ab.json`
+export const BACKUP_DIR = `${CONFIG_DIR}/plugins/clawd-parade-backup/dev`
+
+// mod が $.fs で読み書きするファイル。STORE_FILE に JSON でないものを入れると、store は本物と同じように、読むのも書くのも断る
+export type Disk = {
+  files: Map<string, string>
+  // 書き込みを断る（容量がいっぱいなど）
+  isReadOnly: boolean
+  // $.fs.rename が無い版の Claude Code のつもり
+  hasNoRename: boolean
+}
+
 export type Booted = {
   clock: MockClock
   // ほかのセッションも書きこむ store。いま入っているものを外から見たり書き換えたりできる
@@ -18,21 +32,68 @@ export type Booted = {
   toasts: string[]
   // mod が store に書いた直後に呼ぶ。別のセッションがすぐあとに書いたことにできる
   afterSet: { run?: (key: string, value: unknown) => void }
+  disk: Disk
+}
+
+const isJson = (text: string) => {
+  try {
+    JSON.parse(text)
+    return true
+  } catch {
+    return false
+  }
 }
 
 // 時計と store を用意し、mod の下にいるエンジンの答えを登録する
-export function boot(on: On, { now = 1_000, store = {} }: { now?: number; store?: Record<string, unknown> } = {}): Booted {
+export function boot(
+  on: On,
+  { now = 1_000, store = {}, files = {} }: { now?: number; store?: Record<string, unknown>; files?: Record<string, string> } = {},
+): Booted {
   const clock = mock.clock(on, { now })
   const held = new Map(Object.entries(store))
-  on('store.get', async (_$, e) => ({ value: held.get(e.key) }))
+  const disk: Disk = { files: new Map(Object.entries(files)), isReadOnly: false, hasNoRename: false }
+  // Windows でテストを回しても同じ名前になるように
+  const nameOf = (path: string) => path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
+  // 壊れた store が返す断りの文（Claude Code 2.1.358 で確かめたもの）
+  const refusal = () =>
+    isJson(disk.files.get(STORE_FILE) ?? '{}')
+      ? null
+      : { deny: `clawd-parade@clawd-parade: store file ${STORE_FILE} is malformed (JSON Parse error: Unrecognized token '\u0000')` }
+  on('store.get', async (_$, e) => refusal() ?? { value: held.get(e.key) })
+  on('store.keys', async () => refusal() ?? { value: [...held.keys()] })
   const afterSet: Booted['afterSet'] = {}
   on('store.set', async (_$, e) => {
+    const no = refusal()
+    if (no) return no
+    // ifVersion: 0 は、まだ無いときだけ書く
+    if (e.ifVersion === 0 && held.has(e.key)) return { value: { isSet: false, version: 1 } }
     held.set(e.key, JSON.parse(JSON.stringify(e.value)))
     afterSet.run?.(e.key, held.get(e.key))
-    return { value: undefined }
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: 1 } }
   })
   on('store.delete', async (_$, e) => {
+    const no = refusal()
+    if (no) return no
     held.delete(e.key)
+    return { value: undefined }
+  })
+  on('env.get', async (_$, e) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }))
+  on('fs.exists', async (_$, e) => ({ value: disk.files.has(nameOf(e.path)) }))
+  on('fs.read', async (_$, e) => {
+    const text = disk.files.get(nameOf(e.path))
+    return text === undefined ? { deny: `$.fs.read(${e.path}) failed: ENOENT` } : { value: text }
+  })
+  on('fs.write', async (_$, e) => {
+    if (disk.isReadOnly) return { deny: `$.fs.write(${e.path}) failed: ENOSPC` }
+    disk.files.set(nameOf(e.path), e.text)
+    return { value: undefined }
+  })
+  on('fs.rename', async (_$, e) => {
+    const from = nameOf(e.from)
+    const text = disk.files.get(from)
+    if (disk.hasNoRename || text === undefined) return { deny: '$.fs.rename is not a function' }
+    disk.files.delete(from)
+    disk.files.set(nameOf(e.to), text)
     return { value: undefined }
   })
   const toasts: string[] = []
@@ -50,7 +111,7 @@ export function boot(on: On, { now = 1_000, store = {} }: { now?: number; store?
   on('classic.PermissionRequest', async () => ({}))
   // mod が帯を描かずに下へゆずったとき（隠している、画像の下書き）は、エンジンが空の箱を描く
   on('ui.render', async () => ({ type: 'Box' as const }))
-  return { clock, held, toasts, afterSet }
+  return { clock, held, toasts, afterSet, disk }
 }
 
 export const startSession = ($: Engine, surface: Surface) => $.session.start({ cwd: 'C:/tmp', surface, isInteractive: true })
