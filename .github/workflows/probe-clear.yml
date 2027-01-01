@@ -1,0 +1,44 @@
+# 使い捨て：/clear のあとの ♡ を調べる枝だけ。main には入れない
+name: probe-clear
+on:
+  push:
+    branches: [probe/clear-reset]
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: npm install -g @anthropic-ai/claude-code
+      - run: claude plugin test . 2>&1 | tail -80
+  print:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      DISABLE_AUTOUPDATER: 1
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: npm install -g @anthropic-ai/claude-code
+      - run: node probe/print.mjs
+  screen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DISABLE_AUTOUPDATER: 1
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: npm install -g @anthropic-ai/claude-code
+      - run: sudo apt-get install -y tmux >/dev/null
+      - run: node probe/screen.mjs
