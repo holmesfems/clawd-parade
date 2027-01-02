@@ -355,52 +355,50 @@ const roomOf = (columns: number, paradeColumns: number, headroom: number, n: num
   return { l, room: { yard: l.yard!, dreams, sky: headroom, ground: 13 + headroom, sun, crowd: crowdOf(l), stars: [] } }
 }
 
-test('空飛ぶ船とふたりの星：地面の飾り・月・Clawd 座・虹・おたがい・リーダーと仲間から、いつも 1 ドット以上あける（広いデスクトップ、仲間 0〜4 匹）', () => {
+// 3,500 とおりの置き場所を探すので、太陽ごとのテストに分ける（ひとつにまとめると、CI の遅いマシンで 5 秒の枠に近づく）
+const SUNS = [[null, '太陽なし'], ['rise', '朝日'], ['noon', '昼の太陽'], ['set', '夕日']] as const
+
+for (const [kind, sunName] of SUNS) test(`空飛ぶ船とふたりの星：地面の飾り・月・Clawd 座・虹・おたがい・リーダーと仲間から、いつも 1 ドット以上あける（広いデスクトップ、仲間 0〜4 匹、${sunName}）`, () => {
   const headroom = 4
   const ground = 13 + headroom
+  const sun = kind ? sunOf(kind, ground, 114) : null
   let missing = 0
   // expect を何万回も呼ぶと遅いので、はみ出し・くっつきは文字にして集め、最後に空かどうかを見る
   const bad: string[] = []
-  for (let n = 0; n <= 4; n++) {
-    for (const kind of [null, 'rise', 'noon', 'set'] as const) {
-      const sun = kind ? sunOf(kind, ground, 114) : null
-      for (const pair of SKY_PAIRS)
-        for (const three of THREES) {
-          const dreams = [...pair, ...three]
-          const { l, room } = roomOf(180, 114, headroom, n, dreams, sun)
-          const yard = l.yard!
-          const spots = skyDreamSpots(room)
-          const wanted = pair.filter(d => d === 'airship' || d === 'twinStars')
-          if (n <= 2 && spots.length !== wanted.length) bad.push(`n${n} ${kind} ${dreams.join(',')}: missing`)
-          missing += wanted.length - spots.length
-          const taken: Box[] = groundDecos(yard, dreams).map(({ dream, x }) => boxOf(GROUND_ART[dream]!, x, ground - GROUND_ART[dream]!.length))
-          if (dreams.includes('constellation')) taken.push({ x: Math.floor((yard.left + yard.right) / 2) - 6, y: headroom - 3, w: 13, h: 9 })
-          if (dreams.includes('moonTrip')) taken.push(boxOf(DECOS.moon, yard.right - 7, headroom - 3))
-          // リーダー（傾き・小物・ハートの列も）と仲間
-          taken.push({ x: l.leader.x - 4, y: 0, w: l.leader.w + 14, h: 99 }, ...l.friends.map(f => ({ x: f.x, y: 0, w: f.w, h: 99 })))
-          const arc = dreams.includes('noBugs') ? rainbowDots(yard, dreams, ground) : []
-          for (const { dream, x, y } of spots) {
-            const box = skyDecoBox(dream, x, y)
-            // 行進の上の空（贈り物の札とセリフの空より左、星の出る高さ）に収まる
-            const where = `n${n} ${kind} ${dreams.join(',')} ${dream}@${x},${y}`
-            if (!(box.x >= 0 && box.x + box.w <= yard.right && box.y >= 0 && box.y + box.h <= 6 + headroom)) bad.push(`${where}: out`)
-            if (!taken.every(other => isApart(box, other))) bad.push(`${where}: touches`)
-            if (!arc.every(p => isApart(box, { x: p.x, y: p.y, w: 1, h: 1 }))) bad.push(`${where}: rainbow`)
-            taken.push(box)
-          }
+  for (let n = 0; n <= 4; n++)
+    for (const pair of SKY_PAIRS)
+      for (const three of THREES) {
+        const dreams = [...pair, ...three]
+        const { l, room } = roomOf(180, 114, headroom, n, dreams, sun)
+        const yard = l.yard!
+        const spots = skyDreamSpots(room)
+        const wanted = pair.filter(d => d === 'airship' || d === 'twinStars')
+        if (n <= 2 && spots.length !== wanted.length) bad.push(`n${n} ${kind} ${dreams.join(',')}: missing`)
+        missing += wanted.length - spots.length
+        const taken: Box[] = groundDecos(yard, dreams).map(({ dream, x }) => boxOf(GROUND_ART[dream]!, x, ground - GROUND_ART[dream]!.length))
+        if (dreams.includes('constellation')) taken.push({ x: Math.floor((yard.left + yard.right) / 2) - 6, y: headroom - 3, w: 13, h: 9 })
+        if (dreams.includes('moonTrip')) taken.push(boxOf(DECOS.moon, yard.right - 7, headroom - 3))
+        // リーダー（傾き・小物・ハートの列も）と仲間
+        taken.push({ x: l.leader.x - 4, y: 0, w: l.leader.w + 14, h: 99 }, ...l.friends.map(f => ({ x: f.x, y: 0, w: f.w, h: 99 })))
+        const arc = dreams.includes('noBugs') ? rainbowDots(yard, dreams, ground) : []
+        for (const { dream, x, y } of spots) {
+          const box = skyDecoBox(dream, x, y)
+          // 行進の上の空（贈り物の札とセリフの空より左、星の出る高さ）に収まる
+          const where = `n${n} ${kind} ${dreams.join(',')} ${dream}@${x},${y}`
+          if (!(box.x >= 0 && box.x + box.w <= yard.right && box.y >= 0 && box.y + box.h <= 6 + headroom)) bad.push(`${where}: out`)
+          if (!taken.every(other => isApart(box, other))) bad.push(`${where}: touches`)
+          if (!arc.every(p => isApart(box, { x: p.x, y: p.y, w: 1, h: 1 }))) bad.push(`${where}: rainbow`)
+          taken.push(box)
         }
-    }
-  }
+      }
   expect(bad).toEqual([])
   // 仲間が 3〜4 匹で空がふさがっているときだけ、入らないものがある（そのときは飾らない）
   expect(missing).toBeGreaterThan(0)
   // 仲間がいなければ、太陽にもかからない
-  for (const kind of ['rise', 'noon', 'set'] as const) {
-    const sun = sunOf(kind, ground, 114)
+  if (sun)
     for (const three of THREES)
       for (const { dream, x, y } of skyDreamSpots(roomOf(180, 114, headroom, 0, ['airship', 'twinStars', ...three], sun).room))
         expect(overlapsBox(skyDecoBox(dream, x, y), sunBox(sun))).toBe(false)
-  }
 })
 
 test('空飛ぶ船とふたりの星：上の行を選び、贈った星の少ない場所を選ぶ。贈り物の札があっても札の列には出ない', () => {

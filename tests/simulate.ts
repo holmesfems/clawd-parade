@@ -93,23 +93,37 @@ function choices(g: Game, plan: Plan): Buy[] {
   return [...ups, ...dreams, { name: STAR.id, price: starPrice(g), deal: (one, now) => giveGift(one, 'star', now) }]
 }
 
-// いちばん「♡ 1 あたりで稼ぎが増える」ものを、買えるあいだ買う。いちばんのものが買えなければ貯める
+// いちばん「♡ 1 あたりで稼ぎが増える」もの。どれを選ぶかは強化の Lv と贈り物だけで決まり、♡ がいくらあるかによらない
+function bestBuy(g: Game, plan: Plan, now: number): Buy | undefined {
+  const before = dailyIncome(g, plan, now)
+  let best: { buy: Buy; worth: number } | undefined
+  for (const buy of choices(g, plan)) {
+    if (buy.price >= HEART_CAP) continue
+    // 値段を気にせず買ったことにして、増える稼ぎを見る
+    const dealt = buy.deal({ ...g, hearts: HEART_CAP }, now)
+    if (!dealt.ok) continue
+    const worth = (dailyIncome(dealt.game, plan, now) - before) / buy.price
+    if (!best || worth > best.worth) best = { buy, worth }
+  }
+  return best?.buy
+}
+
+// 前に選んだもの。買うまでは Lv も贈り物も変わらない（ゲームは書き換えずに作り直すので、同じ object のまま）ので、
+// 見回りの 1 分ごとに全部の損得を計算し直さない（計算し直すと、CI の遅いマシンで 5 秒の枠を超えた）
+type Wish = { levels: Game['levels']; gifts: Game['gifts']; plan: Plan; buy: Buy | undefined }
+let wish: Wish | undefined
+
+// いちばんのものを、買えるあいだ買う。買えなければ貯める
 function shop(g: Game, plan: Plan, now: number, bought: Record<string, number>): Game {
   for (;;) {
-    const before = dailyIncome(g, plan, now)
-    let best: { buy: Buy; next: Game; worth: number } | undefined
-    for (const buy of choices(g, plan)) {
-      if (buy.price >= HEART_CAP) continue
-      // 値段を気にせず買ったことにして、増える稼ぎを見る
-      const dealt = buy.deal({ ...g, hearts: HEART_CAP }, now)
-      if (!dealt.ok) continue
-      const worth = (dailyIncome(dealt.game, plan, now) - before) / buy.price
-      if (!best || worth > best.worth) best = { buy, next: dealt.game, worth }
+    if (wish?.levels !== g.levels || wish.gifts !== g.gifts || wish.plan !== plan) {
+      wish = { levels: g.levels, gifts: g.gifts, plan, buy: bestBuy(g, plan, now) }
     }
-    if (!best || g.hearts < best.buy.price) return g
-    const dealt = best.buy.deal(g, now)
+    const { buy } = wish
+    if (!buy || g.hearts < buy.price) return g
+    const dealt = buy.deal(g, now)
     if (!dealt.ok) return g
-    bought[best.buy.name] = (bought[best.buy.name] ?? 0) + 1
+    bought[buy.name] = (bought[buy.name] ?? 0) + 1
     g = dealt.game
   }
 }

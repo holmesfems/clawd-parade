@@ -54,9 +54,15 @@ test('/parade debug の日付：月/日 を読み、ありえない日は読ま�
   for (const bad of ['2/30', '13/1', '0/5', '4/31', '12-25', '12/25/2026', 'today', '']) expect(parseMonthDay(bad)).toBeNull()
 })
 
-// 前の絵から変わったドット
-const changed = (a: (number | null)[][], b: (number | null)[][]) =>
-  a.flatMap((row, y) => row.flatMap((c, x) => (c !== b[y]![x] ? [{ x, y }] : [])))
+// 前の絵から変わったドット。絵 1 枚で 3,000 ドットを何千枚も見るので、変わったところだけを配列に入れる
+const changed = (a: (number | null)[][], b: (number | null)[][]) => {
+  const dots: { x: number; y: number }[] = []
+  for (let y = 0; y < a.length; y++) {
+    const [left, right] = [a[y]!, b[y]!]
+    for (let x = 0; x < left.length; x++) if (left[x] !== right[x]) dots.push({ x, y })
+  }
+  return dots
+}
 
 // 地面の夢 3 つ・空の夢 2 つの選び方（どちらもいくつか）
 const GROUND_SETS: DreamId[][] = [[], ['house', 'library', 'moonTrip'], ['house', 'starHill', 'statue'], ['telescope', 'greenTests', 'library']]
@@ -70,30 +76,34 @@ const FRAMES = [
 
 test('季節の飾りは、先に描いたもの（みんな・夢の飾り・太陽・虹・星）を上書きせず、行進の幅の外には地面の色しか変えない', () => {
   const bad: string[] = []
-  for (const calendar of ALL_DAYS)
-    for (const time of ['night', 'day', 'evening'] as const)
-      for (const frame of FRAMES)
-        for (const n of [0, 3])
-          for (const [k, ground] of GROUND_SETS.entries())
-            // 空の夢は、地面の飾りごとに 2 とおりずつ（全部の組み合わせは重いので、ずらしながら全部の空の組が出るように）
-            for (const sky of [SKY_SETS[k]!, SKY_SETS[(k + 1) % SKY_SETS.length]!])
-              for (const tick of [0, 13]) {
-                const palette = PALETTES[time]
-                const input = { ...frame, mood: 'idle' as const, tick, friends: crew(n), character: 'clawd' as const, look: { ...plain, dreams: [...ground, ...sky] }, palette }
-                const before = drawScene(input)
+  for (const time of ['night', 'day', 'evening'] as const)
+    for (const frame of FRAMES)
+      for (const n of [0, 3])
+        for (const [k, ground] of GROUND_SETS.entries())
+          // 空の夢は、地面の飾りごとに 2 とおりずつ（全部の組み合わせは重いので、ずらしながら全部の空の組が出るように）
+          for (const sky of [SKY_SETS[k]!, SKY_SETS[(k + 1) % SKY_SETS.length]!])
+            for (const tick of [0, 13]) {
+              const palette = PALETTES[time]
+              const input = { ...frame, mood: 'idle' as const, tick, friends: crew(n), character: 'clawd' as const, look: { ...plain, dreams: [...ground, ...sky] }, palette }
+              // 季節なしの絵はどの日でも同じなので、日ごとに描き直さない（描き直すと、CI の遅いマシンで 5 秒の枠を超えた）
+              const before = drawScene(input)
+              const floor = 13 + frame.headroom
+              for (const calendar of ALL_DAYS) {
                 const after = drawScene({ ...input, calendar })
-                const floor = 13 + frame.headroom
+                // 変わったドットは何万もあるので、文字にするのはだめだったときだけ
+                const where = (x: number, y: number) =>
+                  `${JSON.stringify(calendar)} ${time} ${frame.columns}/${frame.paradeColumns} n${n} ${[...ground, ...sky].join(',')} t${tick} @${x},${y}`
                 for (const { x, y } of changed(after, before)) {
                   const was = before[y]![x]
-                  const where = `${JSON.stringify(calendar)} ${time} ${frame.columns}/${frame.paradeColumns} n${n} ${[...ground, ...sky].join(',')} t${tick} @${x},${y}`
                   // 変わってよいのは、空の何も無いところ・地面の線・草と花だけ
                   // （行事の飾りは、遠くの星の手前に立つ。夢の地面の飾りと同じ）
                   const isSoft = was === null || y === floor || [palette.grass, palette.flower, palette.star, palette.starDim].includes(was!)
-                  if (!isSoft) bad.push(`${where}: ${hex(was!)} を上書き`)
+                  if (!isSoft) bad.push(`${where(x, y)}: ${hex(was!)} を上書き`)
                   // 行進の幅（セリフの空・贈り物の札）より右は、地面の線と花（冬の雪）だけ
-                  if (x >= frame.paradeColumns && y < floor - 2) bad.push(`${where}: 行進の幅の外`)
+                  if (x >= frame.paradeColumns && y < floor - 2) bad.push(`${where(x, y)}: 行進の幅の外`)
                 }
               }
+            }
   expect(bad.slice(0, 5)).toEqual([])
 })
 
