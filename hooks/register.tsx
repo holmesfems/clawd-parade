@@ -10,6 +10,7 @@ import { dayOf, record, tidyDiary } from './diary'
 import type { Deal, Situation } from './game'
 import {
   HOOK_FRAME_MS,
+  PASSIVE_CAP_MS,
   PLACE_NAMES,
   accrue,
   isLit,
@@ -20,6 +21,7 @@ import {
   heldGift,
   idleDue,
   idlePerSecond,
+  isDue,
   isFever,
   isPetted,
   isSame,
@@ -148,7 +150,7 @@ function save($: EngineInterface, now: number) {
 
 // 前の保存から SAVE_EVERY_MS たっていれば保存する
 async function saveIfDue($: EngineInterface, now: number) {
-  if (now - savedAt >= SAVE_EVERY_MS) await save($, now)
+  if (isDue(savedAt, SAVE_EVERY_MS, now)) await save($, now)
 }
 
 // ほかのセッションの保存に、このセッションで増えた（減った）ぶんだけを足し込んで書く。
@@ -197,7 +199,8 @@ async function payIdleIncome($: EngineInterface, now: number) {
   let paidAt = 0
   const paid = await changeSaved($, IDLE_KEY, held => {
     paidAt = Number(held) || 0
-    return paidAt >= now ? undefined : now
+    // ずっと先の時刻は、PC の時計が進んでいたときのもの。追いつくまで待つと、そのあいだ放置の ♡ が入らないので、いまに直す
+    return paidAt >= now && paidAt - now <= PASSIVE_CAP_MS ? undefined : now
   })
   if (paid?.value !== now) return
   const ms = idleDue(paidAt, now)
@@ -298,12 +301,18 @@ async function weatherNow($: EngineInterface, now: number, pinned: { month: numb
 // 前に天気を取りに行った時刻と、取りに行っている間か（読み込み直しでは 0 から。すぐ取りに行く）
 let liveTriedAt = 0
 let isFetchingLive = false
+let isLiveAgain = false
 
 // 地域を選んでいれば、15 分ごとにその地域のほんとうの天気を取る。ほかのセッションが取ったばかりなら、それを使う（store の liveWeather）。
 // 地域も、ほかのセッションで選び直したかもしれないので、そのときに store から読み直す。
 // 取れなかったときは前の天気のまま（2 時間たつと、つくりものの天気にもどる）。force は地域を選んだばかりのとき
 async function refreshLive($: EngineInterface, now: number, force = false) {
-  if (isFetchingLive || (!force && now - liveTriedAt < LIVE_EVERY_MS)) return
+  // 取りに行っている間に地域を選び直したら、終わってからもう一度（さきの答えは、地域が違うので捨てる）
+  if (isFetchingLive) {
+    isLiveAgain ||= force
+    return
+  }
+  if (!force && !isDue(liveTriedAt, LIVE_EVERY_MS, now)) return
   isFetchingLive = true
   liveTriedAt = now
   try {
@@ -335,6 +344,10 @@ async function refreshLive($: EngineInterface, now: number, force = false) {
     await setSaved($, LIVE_KEY, live)
   } finally {
     isFetchingLive = false
+    if (isLiveAgain) {
+      isLiveAgain = false
+      await refreshLive($, now, true)
+    }
   }
 }
 
@@ -443,6 +456,8 @@ async function refreshRoom($: EngineInterface) {
 let timer: { cancel: () => void } | undefined
 // セーブを自動で戻したときの知らせ。画面が出てから見えるよう、はじめの見回りで出す
 let recovered: string | null = null
+// セッションの始めにセーブを最後まで読めなかったか（見回りが読み直すまで true）
+let isUnread = false
 let beat = 0
 let isStepping = false
 
@@ -471,13 +486,19 @@ async function step($: EngineInterface) {
     }
 
     // ふつうは classic.SessionStart がすぐ読み込み直す。組織の設定などでそのフックが動かないときも、1 秒以内にここで読む
-    if (beat % ACCRUE_EVERY === 0 && g.passiveAt === 0) await reloadSaved($)
+    if (beat % ACCRUE_EVERY === 0 && (isUnread || g.passiveAt === 0)) await reloadSaved($).catch(() => undefined)
     if (beat % ACCRUE_EVERY === 0 && g.passiveAt > 0) {
       const at = situationOf(w, list)
       await update($, game, one => (one.passiveAt === 0 ? one : accrue(one, now, at)))
-      await payIdleIncome($, now)
-      await award($, now, p.total, at)
-      await saveIfDue($, now)
+      try {
+        await payIdleIncome($, now)
+        await award($, now, p.total, at)
+        await saveIfDue($, now)
+      } catch {
+        // store が途中で壊れたのなら、セッションの始めと同じようにバックアップから直し、まだ保存していないぶんは次の保存で足す。
+        // ほかのわけ（混んでいるなど）なら、次の見回りでもう一度
+        recovered = (await recover($, true).catch(() => null)) ?? recovered
+      }
       // 30 分ごとのバックアップ（終わりは待たず、失敗しても遊びと保存はそのまま続ける）
       void backUp($, now).catch(() => undefined)
     }
@@ -543,9 +564,10 @@ async function loadSaved($: EngineInterface) {
 // 保存と同じ列に並べるので、途中だった保存が終わってから読む（同時に呼ばれても、読むのは 1 回だけ）
 function reloadSaved($: EngineInterface) {
   const run = saving.then(async () => {
-    if (isLoaded(...(await Promise.all([read($, game), read($, synced)])))) return
+    if (!isUnread && isLoaded(...(await Promise.all([read($, game), read($, synced)])))) return
     recovered = (await recover($, true)) ?? recovered
     await loadSaved($)
+    isUnread = false
   })
   saving = run.catch(() => undefined)
   return run
@@ -558,8 +580,14 @@ export const register: Register = on => {
       description: 'パレードを表示する／隠す（/parade shop でなでなでショップ、/parade clawd・/parade cat でキャラ切り替え）',
     })
     // ほかの何かを読む前に、セーブが壊れたり消えたりしていないかを見て、そうならバックアップから戻す
-    recovered = await recover($)
-    await loadSaved($)
+    // 読み損ねても（ほかのセッションが store を使っていて、待ちきれなかったときなど）見回りは始める。1 秒ごとの見回りが読み直す
+    try {
+      recovered = await recover($)
+      await loadSaved($)
+      isUnread = false
+    } catch {
+      isUnread = true
+    }
     timer?.cancel()
     timer = $.clock.every(HOOK_FRAME_MS, () => void step($))
 
@@ -728,6 +756,8 @@ export const register: Register = on => {
   })
 
   on('turn.start', async ($, e, next) => {
+    // 仲間（サブエージェント）のターンの始まりも来る（Claude Code 2.1.299 から）。数えるのは主のターンだけ
+    if (e.agentId !== undefined) return next(e)
     const now = await $.clock.now()
     await update($, work, () => ({ startedAt: now, tool: null, durationMs: null, helpers: 0, isRunning: true }))
     await update($, mood, () => ({ kind: 'working', at: now }))
@@ -752,7 +782,8 @@ export const register: Register = on => {
     await update($, game, g => (g.passiveAt === 0 ? g : toolTip(g)))
     await jot($, { tools: 1 })
     const [m, w] = await Promise.all([read($, mood), read($, work)])
-    if (w.isRunning && ASKING.includes(m.kind)) await setMood($, 'working')
+    // 主のターンが終わったあとに、裏の仲間が許可を求めたときは、済んだらひまな顔にもどる
+    if (ASKING.includes(m.kind)) await setMood($, w.isRunning ? 'working' : 'idle')
 
     return ran
   })

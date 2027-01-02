@@ -76,6 +76,32 @@ test('はじめは地域を選んでいない（日付から決まる天気）�
   expect(asked).toEqual([])
 })
 
+test('前の地域の天気を取りに行っている間に選び直しても、すぐ新しい地域の天気を取る', async ($, on) => {
+  const asked: string[] = []
+  let answer = () => {}
+  on('http.fetch', async (_$, e) => {
+    if (e.url.includes('geocoding-api')) return { value: { status: 200, ok: true, headers: {}, text: found(aomori) } }
+    asked.push(e.url)
+    // はじめの 1 回は、選び直すまで答えが来ない
+    if (asked.length === 1) await new Promise<void>(done => (answer = done))
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ current: { weather_code: 63 } }) } }
+  })
+  // はじめの見回りで取りに行くよう、ほんとうの時刻から始める
+  const { clock, held } = boot(on, { now: Date.UTC(2027, 0, 1, 12, 0), store: veteran({}, { weatherRegion: YOKOHAMA }) })
+  await startSession($, 'desktop')
+  await clock.advance(1_000)
+  expect(asked).toHaveLength(1)
+  const shop = await mountShop($)
+  await shop.input({ key: 'weather-search', text: '横浜' })
+  await shop.press({ key: 'weather-pick-0' })
+  answer()
+  await clock.advance(1_000)
+  expect(asked).toHaveLength(2)
+  expect(asked[1]).toContain('latitude=41.08&longitude=141.25&')
+  expect(held.get('liveWeather')).toMatchObject({ lat: 41.08, lon: 141.25, weather: 'rain' })
+  expect(await textOf(shop, /いまは雨（/)).toBeDefined()
+})
+
 test('地名で探して候補から選ぶと、その地域のほんとうの天気になり、保存する。クリアでもどる', async ($, on) => {
   const { asked } = net(on)
   const calls: string[] = []
