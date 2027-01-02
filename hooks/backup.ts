@@ -222,7 +222,8 @@ let isBackingUp = false
 // 前のバックアップから BACKUP_EVERY_MS たっていれば、store の全部のキーを次の世代に書く。
 // 書くのは store から読めたものだけ（セッションの手元の値は使わない）。セッションがいくつ開いていても、世代は合わせて 1 つずつ進む
 export async function backUp($: EngineInterface, now: number) {
-  if (spare !== null || isBackingUp || now < dueAt) return
+  // dueAt が間隔より先なのは、PC の時計が前にもどったとき。待たずに見る
+  if (spare !== null || isBackingUp || (now < dueAt && dueAt - now <= BACKUP_EVERY_MS)) return
   isBackingUp = true
   dueAt = now + BACKUP_RETRY_MS
   try {

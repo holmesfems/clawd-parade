@@ -11,7 +11,7 @@ export const FEVER_COMBO = 30
 export const FEVER_MS = 8000
 const FEVER_RATE = 3
 // 放置収入は 1 分ぶんまで（別のセッションのあいだに貯まったりはしない）
-const PASSIVE_CAP_MS = 60_000
+export const PASSIVE_CAP_MS = 60_000
 
 // ♡ の上限。double は超えると Infinity になり、保存したときに有限の数でなくなって restore が初期値に戻してしまう。
 // そうなる手前で止める（hearts・earned・given はこの範囲に収める。借金は -HEART_CAP まで）。
@@ -46,6 +46,9 @@ export const HOOK_FRAME_MS = 200
 const PET_SHOW_MS = 4000
 
 // いまなでられている（なでられてから PET_SHOW_MS のあいだ）
+// 前（last）から every たったか。PC の時計が前にもどって last が先の時刻になっていたら、追いつくまで待たずに、もうたったことにする
+export const isDue = (last: number, every: number, now: number) => now < last || now - last >= every
+
 export const isPetted = (p: Pets, now: number) => p.at > 0 && now - p.at < PET_SHOW_MS
 
 export function newGame(hearts: number, now: number): Game {
