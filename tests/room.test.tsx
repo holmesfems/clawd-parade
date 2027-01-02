@@ -162,7 +162,7 @@ test('来た仲間は、しばらく庭の道を歩いてから中に入る。�
 
 // ---- 絵 ----
 
-test('おへやの絵：同じ場面なら同じ SVG。しごとごとに違う絵。CSS で動き、動きを減らす設定では止まる。にぎやかでも上限に収まる', () => {
+test('おへやの絵：同じ場面なら同じ SVG。しごとごとに違う絵。CSS で動き、動きを減らす設定では止まる', () => {
   expect(roomSvg(BASE)).toBe(roomSvg({ ...BASE }))
   const pictures = new Set(ACTIVITIES.map(activity => roomSvg({ ...BASE, activity })))
   expect(pictures.size).toBe(ACTIVITIES.length)
@@ -172,11 +172,13 @@ test('おへやの絵：同じ場面なら同じ SVG。しごとごとに違う�
   // 窓の高さの 84% の床に、右下（左下）にそろえて置く
   expect(svg).toContain(`preserveAspectRatio="xMaxYMax meet"`)
   expect(roomSvg({ ...BASE, side: 'left' })).toContain('preserveAspectRatio="xMinYMax meet"')
-  for (const activity of ACTIVITIES) {
-    for (const time of ['morning', 'day', 'evening', 'night', 'lateNight'] as const) {
-      for (const place of ['country', 'city', 'sea', 'mountain'] as const) expect(roomSvg({ ...FULL, activity, time, place }).length).toBeLessThan(60_000)
-    }
-  }
+})
+
+// 200 枚描くので、立地ごとのテストに分ける（ひとつにまとめると、CI の遅いマシンで 5 秒の枠に近づく）
+for (const place of ['country', 'city', 'sea', 'mountain'] as const) test(`おへやの絵：にぎやかでも、どのしごと・時間帯でも上限に収まる（${place}）`, () => {
+  for (const activity of ACTIVITIES)
+    for (const time of ['morning', 'day', 'evening', 'night', 'lateNight'] as const)
+      expect(roomSvg({ ...FULL, activity, time, place }).length).toBeLessThan(60_000)
 })
 
 test('まばたきは目を閉じた体をまるごと重ね、ぼうしはその上。札はぼうしの上に上げる。動きを減らす設定でもコードの行・Zzz は見える', () => {

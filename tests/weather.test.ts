@@ -99,9 +99,15 @@ test('雪は冬だけで、冬の雨のほとんどは雪。梅雨は雨が多�
   expect(wet.rainy / wet.rainyAll).toBeGreaterThan((wet.usual / wet.usualAll) * 2)
 })
 
-// 前の絵から変わったドット
-const changed = (a: (number | null)[][], b: (number | null)[][]) =>
-  a.flatMap((row, y) => row.flatMap((c, x) => (c !== b[y]![x] ? [{ x, y }] : [])))
+// 前の絵から変わったドット。絵 1 枚で 3,000 ドットを何千枚も見るので、変わったところだけを配列に入れる
+const changed = (a: (number | null)[][], b: (number | null)[][]) => {
+  const dots: { x: number; y: number }[] = []
+  for (let y = 0; y < a.length; y++) {
+    const [left, right] = [a[y]!, b[y]!]
+    for (let x = 0; x < left.length; x++) if (left[x] !== right[x]) dots.push({ x, y })
+  }
+  return dots
+}
 
 const AURORA = [0x1f6b55, 0x2c4f8f, 0x55408a]
 const GROUND_SETS: DreamId[][] = [[], ['house', 'library', 'moonTrip'], ['house', 'starHill', 'statue']]
@@ -116,40 +122,46 @@ const CALM_TICKS = [SNOW_GLAD_TICKS, SNOW_GLAD_EVERY + 5, 40]
 
 test('天気の絵は、空の何も無いところ・ふつうの星・太陽・地面にだけ。みんな・夢の飾り・贈った星・オーロラは上書きせず、行進の幅の外の空には塗らない', () => {
   const bad: string[] = []
-  for (const weather of WEATHERS)
-    for (const time of ['night', 'day', 'morning', 'evening'] as const)
-      for (const frame of FRAMES)
-        for (const n of [0, 3])
-          for (const [k, ground] of GROUND_SETS.entries())
-            for (const sky of SKY_SETS)
-              // 贈った星とオーロラ、コマは、組み合わせを減らして（重いので）ずらしながら見る
-              for (const extra of [k % 2 ? {} : { stars: 8, aurora: true }])
-                for (const tick of CALM_TICKS.slice(0, 2)) {
-                  const palette = PALETTES[time]
-                  const calendar = calendarOf(12, 25)
-                  const input = { ...frame, mood: 'idle' as const, tick, friends: crew(n), character: 'clawd' as const, look: { ...plain, ...extra, dreams: [...ground, ...sky] }, palette, calendar }
-                  const before = drawScene(input)
-                  const after = drawScene({ ...input, weather })
-                  const floor = 13 + frame.headroom
-                  const l = layout(frame.columns, frame.paradeColumns, input.friends, 'clawd')
-                  for (const { x, y } of changed(after, before)) {
-                    const was = before[y]![x]
-                    const now = after[y]![x] ?? null
-                    const where = `${weather} ${time} ${frame.paradeColumns} n${n} ${[...ground, ...sky].join(',')} ${JSON.stringify(extra)} t${tick} @${x},${y}`
-                    // 地面の線と草花の行は、水たまりや雪で変わってよい
-                    if (y >= floor - 2) continue
-                    // 変わってよいのは、何も無かったところ・ふつうの星・太陽（うすくなる・雲にかくれる・雨で出ない）だけ
-                    const sunArea = palette.sun ? padded(sunBox(sunOf(palette.sun, floor, frame.paradeColumns))) : null
-                    const isSun = sunArea !== null && x >= sunArea.x && x < sunArea.x + sunArea.w && y >= sunArea.y && y < sunArea.y + sunArea.h
-                    const isSoft = was === null || was === palette.star || was === palette.starDim || isSun
-                    if (!isSoft) bad.push(`${where}: ${hex(was!)} を上書き`)
-                    // 行進の幅（セリフの空・贈り物の札）より右は、星が消えるだけ（新しく塗らない。星の下にあったオーロラが見えるのはよい）
-                    if (x >= frame.paradeColumns && now !== null && !AURORA.includes(now)) bad.push(`${where}: 行進の幅の外に ${hex(now)}`)
-                    // みんなの列の、地面より上は、何も無かったところだけ（顔や体は変わらない）
-                    const isCrowd = (x >= l.leader.x - 2 && x < l.leader.x + l.leader.w + 2) || l.friends.some(f => x >= f.x && x < f.x + f.w)
-                    if (isCrowd && was !== null && was !== palette.star && was !== palette.starDim && !isSun) bad.push(`${where}: みんなの上`)
-                  }
+  const calendar = calendarOf(12, 25)
+  for (const time of ['night', 'day', 'morning', 'evening'] as const)
+    for (const frame of FRAMES)
+      for (const n of [0, 3])
+        for (const [k, ground] of GROUND_SETS.entries())
+          for (const sky of SKY_SETS) {
+            // 贈った星とオーロラ、コマは、組み合わせを減らして（重いので）ずらしながら見る
+            const extra = k % 2 ? {} : { stars: 8, aurora: true }
+            const palette = PALETTES[time]
+            const floor = 13 + frame.headroom
+            const friends = crew(n)
+            const l = layout(frame.columns, frame.paradeColumns, friends, 'clawd')
+            const sunArea = palette.sun ? padded(sunBox(sunOf(palette.sun, floor, frame.paradeColumns))) : null
+            for (const tick of CALM_TICKS.slice(0, 2)) {
+              const input = { ...frame, mood: 'idle' as const, tick, friends, character: 'clawd' as const, look: { ...plain, ...extra, dreams: [...ground, ...sky] }, palette, calendar }
+              // 晴れの絵はどの天気とくらべるときも同じなので、天気ごとに描き直さない
+              const before = drawScene(input)
+              for (const weather of WEATHERS) {
+                const after = drawScene({ ...input, weather })
+                // 変わったドットは何万もあるので、文字にするのはだめだったときだけ
+                const where = (x: number, y: number) =>
+                  `${weather} ${time} ${frame.paradeColumns} n${n} ${[...ground, ...sky].join(',')} ${JSON.stringify(extra)} t${tick} @${x},${y}`
+                for (const { x, y } of changed(after, before)) {
+                  const was = before[y]![x]
+                  const now = after[y]![x] ?? null
+                  // 地面の線と草花の行は、水たまりや雪で変わってよい
+                  if (y >= floor - 2) continue
+                  // 変わってよいのは、何も無かったところ・ふつうの星・太陽（うすくなる・雲にかくれる・雨で出ない）だけ
+                  const isSun = sunArea !== null && x >= sunArea.x && x < sunArea.x + sunArea.w && y >= sunArea.y && y < sunArea.y + sunArea.h
+                  const isSoft = was === null || was === palette.star || was === palette.starDim || isSun
+                  if (!isSoft) bad.push(`${where(x, y)}: ${hex(was!)} を上書き`)
+                  // 行進の幅（セリフの空・贈り物の札）より右は、星が消えるだけ（新しく塗らない。星の下にあったオーロラが見えるのはよい）
+                  if (x >= frame.paradeColumns && now !== null && !AURORA.includes(now)) bad.push(`${where(x, y)}: 行進の幅の外に ${hex(now)}`)
+                  // みんなの列の、地面より上は、何も無かったところだけ（顔や体は変わらない）
+                  const isCrowd = (x >= l.leader.x - 2 && x < l.leader.x + l.leader.w + 2) || l.friends.some(f => x >= f.x && x < f.x + f.w)
+                  if (isCrowd && was !== null && was !== palette.star && was !== palette.starDim && !isSun) bad.push(`${where(x, y)}: みんなの上`)
                 }
+              }
+            }
+          }
   expect(bad.slice(0, 5)).toEqual([])
 })
 
